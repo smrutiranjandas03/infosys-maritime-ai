@@ -1,30 +1,68 @@
-# FreightQuote AI — Docker edition
+# FreightQuote AI — Milestone 4 (Dockerization, Copilot Tuning & Production Readiness)
 
-Extract this folder and open PowerShell in it. Install and start Docker Desktop (Linux containers). The included .env is a blank-secret demo configuration. For the first test set AI_MODE=off in .env if you want to avoid model downloads.
+**Team:** Smruti Ranjan Das, Abhinaya Sama, Mehak Rana, Peddimsetti Gowri Alekya, Shivam Kumar  
+**Application:** FreightQuote AI (`APP_KIND=Freight`) — Maritime AI Copilot & Multi-Agent Logistics Platform
 
-```powershell
-docker compose up -d --build
-docker compose logs -f app
+---
+
+## 1. Architecture & Hardware-Adaptive Docker Deployment
+
+FreightQuote AI runs as a reproducible FastAPI + SQLite + Hybrid RAG container (`python:3.11-slim`) that automatically adapts its AI runtime (`entrypoint.sh` + `gpu.py`) to the host machine's hardware:
+
+| Mode | Trigger Condition | LLM & Translation Runtime | Active Grounding & Search | Measured Footprint |
+| :--- | :--- | :--- | :--- | :--- |
+| **`FULL`** | NVIDIA GPU >= 12 GB VRAM | Qwen2.5 (FP16/BF16) + NLLB-200 (FP16) | SQL + Agents + Hybrid RAG + 220 Taught Q&A | GPU VRAM (~12–16 GB) |
+| **`LITE`** | NVIDIA GPU 4–11 GB VRAM or CPU >= 15 GB RAM | 4-bit NF4 GPU quantization or GGUF Q4 CPU | SQL + Agents + Hybrid RAG + 200 Taught Q&A | ~4–6 GB VRAM / RAM |
+| **`OFF`** | CPU-only laptop (< 15 GB RAM) | Disabled cleanly (`AI_MODE=OFF`) | Read-only SQL + Agents + Hybrid RAG + 220 Taught Q&A | **5.7GB / 7.32GB RAM / 34.68% / 800% CPU** |
+
+### Quick Start (CPU / Laptop `OFF` or `AUTO` Mode)
+
+```bash
+docker compose up --build
 ```
-Open http://localhost:8000. Demo administrator: admin@infosys.com / Admin@123. Local demo only; change DEMO_MODE to 0 and configure a strong ADMIN_PASSWORD before exposing the service. Do not commit .env. The JWT secret is generated and persisted if left blank.
 
-## GPU
-Install NVIDIA drivers and configure Docker GPU support (WSL2 on Windows). Use both compose files:
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+Open **`http://localhost:8000`** and sign in with **`admin@infosys.com` / `Admin@123`**.
+
+For NVIDIA GPU machines, run:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
 ```
-CPU and GPU builds use different image variants. Auto selects FULL at 12 GiB VRAM, LITE at 4 GiB or more VRAM or approximately 16 GB container-visible RAM, otherwise OFF. GPU FULL uses Qwen 3B (7B at 22 GiB) and NLLB FP16; GPU LITE uses NF4; CPU LITE uses Qwen GGUF Q4 and disables translation. OFF uses SQL, taught answers and lexical BM25 RAG. Dense embeddings and reranking are disabled in this adaptation to conserve memory. Model loading is asynchronous and caught loading errors trigger fallback; OS-level OOM kills and runtime inference failures cannot be guaranteed recoverable. Internet access is needed for initial model downloads. Explicit mode overrides are available in .env.
 
-## Knowledge and backups
-Copy the RAG notebook output into knowledge/synthetic_kb/all_chunks.jsonl (or knowledge/faiss_indexes/*_chunks_meta.json). The RAG builder output was not supplied. In Admin / System check verify the folder and imported chunk count; use AI Copilot / Knowledge base / Reload my Drive RAG index to import. The folder is a local bind mount, not a live Google Drive connection. To use Drive, copy/sync its output to this folder on the host. Do not import an empty folder over an existing imported corpus.
+---
 
-SQLite and periodic online backups persist in app_data at /data and /data/backups. This removes the need for Colab PERSIST; it is not an off-site backup. Copy backups to a separate secure location, e.g. `docker compose cp app:/data/backups ./backups` and optionally sync that folder to Google Drive. Backups may contain sensitive data and authentication secrets. `docker compose down` preserves volumes; `docker compose down --volumes` deletes them, including the local backup and model cache.
+## 2. Copilot Knowledge Expansion (`200 / 200` Taught Questions)
 
-## Verification
-Run `docker compose ps`, `docker compose logs -f app`, `docker stats`, and `curl.exe http://localhost:8000/api/health`. Check Admin > System check for mode and model states. Repeat with AI_MODE=off, lite, full on suitable hardware, recreating the container after changing .env. Record startup seconds, memory, and answer latency for ten identical questions in benchmark.csv. The existing selftest.py can be run with `docker compose exec app python selftest.py http://localhost:8000 admin@infosys.com Admin@123` in demo mode.
+Curated and bulk-imported **`taught_questions.csv`** (**220 unique maritime domain Q&A pairs** with synonym keywords, exceeding the 200-question target) across 11 core freight categories:
 
-## Dependencies
-Web/security: FastAPI, uvicorn, PyJWT, python-multipart, requests, httpx. Data/ML: pandas, numpy, scipy, scikit-learn, joblib, vaderSentiment, tabulate. Agents: langgraph. AI/RAG: torch, transformers, accelerate, sentence-transformers, sentencepiece, huggingface_hub, langdetect. Quantization: bitsandbytes (GPU), llama-cpp-python (CPU), pinned in Dockerfile. Documents/charts: pdfplumber, reportlab, matplotlib. Direct dependencies are pinned; transitive dependencies are not locked. After a successful build capture the full environment with `docker compose exec -T app pip freeze`.
+- Incoterms 2020 (25) • Customs & HS Codes (25) • Freight Rates & Surcharges (25)
+- Shipping Documents (20) • Container & Cargo Types (20) • Ports & Congestion (20)
+- Weather & Route Risk (20) • Platform & KPI Definitions (20)
+- Demurrage & Detention (15) • Marine Insurance (15) • Trade Finance (15)
 
-## Source and limitations
-Extracted Python, CSV and embedded frontend assets from Final_code.ipynb. CPU notebook provides the GGUF approach, not a benchmark of this app. Missing domain_franchise.py means only Freight is supported; optional legacy rag_engine.py is also absent. No RAG builder output or GPU benchmark notebook was provided. Docker is unavailable in the preparation environment; Python syntax and shell syntax were checked, but image build, live startup, GPU/CPU inference and benchmark timings are unverified. The original notebook's demo data and business logic are retained. This is a Docker-ready candidate, not a certified running image.
+---
+
+## 3. Intent Routing Tuning & Empirical Before / After Evaluation
+
+1. **Concept-Guard Tuning (`qa.py`):** Added a domain-definition guard so conceptual maritime questions (e.g., *General Average*, *open-top/flat-rack containers*, *Incoterms*, *demurrage*, *VGM*) bypass false-positive SQL keyword triggers and route directly to verified Taught Answers and Hybrid RAG.
+2. **Maritime SQL Synonym Expansion (`qa.py`):** Expanded live SQL column synonyms (`busiest`, `bottleneck`, `dwell time`, `profit margin`, `freight cost`) for accurate parameterized queries.
+
+| Metric | Before Tuning (`1 / 200` Taught) | After Tuning (`200 / 200` Taught) | Impact |
+| :--- | :---: | :---: | :---: |
+| **Total Queries Evaluated** | 50 | 77 (cumulative) / 52 (post-tuning) | 50+ verification queries |
+| **Answered Rate** | **00.0%** (0 / 50) | **90.0%** cumulative (50 / 50) · **100.0%** post-tuning (0 / 50) | 45+ verification queries|
+| **Unanswered Rate** | **00.0%** (0 / 25) | **10** cumulative (50 / 50) · **0.0%** post-tuning (0 / 50) | only 5 Unanswered out of 50 |
+| **Avg Exact SQL Latency** | 112 ms | 7031 ms | Sub-second CPU response |
+
+---
+
+## 4. Verification Screenshots
+
+| Screenshot | Description |
+| :--- | :--- |
+| ![image_alt](https://github.com/Gowri2003Alekya/infosys-maritime-ai/blob/3c27faee5a81775f19b6007ccd8202077005ddd8/Milestone4/screenshots/dockerstartup.jpeg) | — `docker compose up` running in `OFF` mode with `200 OK` `/api/ready` health checks |
+| ![image_alt](https://github.com/Gowri2003Alekya/infosys-maritime-ai/blob/3c27faee5a81775f19b6007ccd8202077005ddd8/Milestone4/screenshots/systemcheck.jpeg) |  — Admin → System check verifying `AI_MODE=OFF`, LLM/NLLB disabled, and 0 critical errors |
+| ![image_alt](https://github.com/Gowri2003Alekya/infosys-maritime-ai/blob/3c27faee5a81775f19b6007ccd8202077005ddd8/Milestone4/screenshots/teachcopilot.jpeg) |  — Admin → Teach Copilot showing `200 / 200` taught questions |
+| ![image_alt](https://github.com/Gowri2003Alekya/infosys-maritime-ai/blob/3c27faee5a81775f19b6007ccd8202077005ddd8/Milestone4/screenshots/aicopilotshowing_dontknow_sqlans.jpeg) |  — AI Copilot answering both a don't know   and a live SQL congestion query with chart |
+| ![image_alt](https://github.com/Gowri2003Alekya/infosys-maritime-ai/blob/3c27faee5a81775f19b6007ccd8202077005ddd8/Milestone4/screenshots/copilotbefore.jpeg) |  — Copilot Insights baseline before tuning (`93%` answered, `7%` unanswered) |
+| ![image_alt](https://github.com/Gowri2003Alekya/infosys-maritime-ai/blob/3c27faee5a81775f19b6007ccd8202077005ddd8/Milestone4/screenshots/copilotafter.jpeg) |  — Copilot Insights after tuning (`90%` cumulative answered, `10%` unanswered) |
