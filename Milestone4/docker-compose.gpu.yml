@@ -1,0 +1,16 @@
+services:
+  app:
+    image: freight-copilot:gpu
+    build:
+      context: .
+      args:
+        BASE: nvidia/cuda:12.4.1-runtime-ubuntu22.04
+        TORCH_INDEX: https://download.pytorch.org/whl/cu124
+        GPU: '1'
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

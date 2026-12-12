@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+*.db
+*.db-*
+*.ipynb
+__pycache__
+knowledge
+backups
+runtime_data
